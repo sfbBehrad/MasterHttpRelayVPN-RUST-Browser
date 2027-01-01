@@ -70,8 +70,7 @@ fun LogsScreen(
             OutlinedButton(
                 shape = RoundedCornerShape(10.dp),
                 onClick = {
-                    val dump = filtered.joinToString("
-") {
+                    val dump = filtered.joinToString("\n") {
                         "[${it.timestamp}] [${it.source}:${it.level}] ${it.message}"
                     }
                     val cm = context.getSystemService(ClipboardManager::class.java)
