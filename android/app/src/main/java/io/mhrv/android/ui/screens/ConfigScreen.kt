@@ -108,8 +108,7 @@ fun ConfigScreen(
                         }
                     }
                     OutlinedTextField(
-                        value = config.deploymentIds.joinToString("
-"),
+                        value = config.deploymentIds.joinToString("\n"),
                         onValueChange = { text ->
                             onConfigUpdated(
                                 config.copy(deploymentIds = text.lines().map { it.trim() }.filter { it.isNotEmpty() })
