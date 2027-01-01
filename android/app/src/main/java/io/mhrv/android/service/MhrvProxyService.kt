@@ -14,6 +14,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import io.mhrv.android.MainActivity
 import io.mhrv.android.browser.ProxyOverrideController
+import io.mhrv.android.browser.ProxyOverrideStatus
 import io.mhrv.android.config.MhrvConfig
 import io.mhrv.android.config.TomlSerializer
 import io.mhrv.android.nativebridge.MhrvNativeBridge
@@ -70,9 +71,21 @@ class MhrvProxyService : Service() {
         )
 
         scope.launch {
+            // Lock Chromium WebView strictly to 127.0.0.1:<port> BEFORE allowing any requests
+            val overrideStatus = ProxyOverrideController.applyLocalProxy("127.0.0.1", port)
+            if (overrideStatus !is ProxyOverrideStatus.Applied) {
+                _state.value = ProxyRunState.DEGRADED
+                val errMsg = when (overrideStatus) {
+                    is ProxyOverrideStatus.Unsupported -> overrideStatus.message
+                    is ProxyOverrideStatus.Failed -> overrideStatus.message
+                    else -> "Proxy override failed"
+                }
+                updateNotification("Blocked (No Direct Fallback): $errMsg", false)
+                return@launch
+            }
+
             val startResult = MhrvNativeBridge.startProxy(tomlRaw, filesDir)
             if (startResult.isSuccess) {
-                ProxyOverrideController.applyLocalProxy("127.0.0.1", port)
                 _state.value = ProxyRunState.RUNNING
                 updateNotification("Running • $modeName • 127.0.0.1:$port", true)
             } else {
@@ -84,7 +97,8 @@ class MhrvProxyService : Service() {
 
     private fun stopEngine() {
         scope.launch {
-            ProxyOverrideController.clearProxyOverride()
+            // Do NOT clear WebView ProxyOverride here: keeping Chromium locked to 127.0.0.1:<port>
+            // prevents WebView from ever silently falling back to the device's direct ISP IP.
             MhrvNativeBridge.stopProxy()
             _state.value = ProxyRunState.STOPPED
             ServiceCompat.stopForeground(this@MhrvProxyService, ServiceCompat.STOP_FOREGROUND_REMOVE)

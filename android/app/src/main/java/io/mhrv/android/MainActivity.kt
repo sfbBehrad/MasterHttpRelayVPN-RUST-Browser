@@ -50,6 +50,8 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import io.mhrv.android.browser.BrowserTabManager
 import io.mhrv.android.browser.ProxiedDownloadManager
+import io.mhrv.android.browser.ProxyOverrideController
+import io.mhrv.android.browser.ProxyOverrideStatus
 import io.mhrv.android.config.MhrvConfig
 import io.mhrv.android.config.TomlSerializer
 import io.mhrv.android.nativebridge.DiagnosticStage
@@ -151,6 +153,10 @@ class MainActivity : ComponentActivity() {
             caVerifier = caVerifier,
             downloadManager = downloadManager,
             getProxyPort = { configState.value.listenPort },
+            isProxyReady = {
+                MhrvProxyService.state.value == ProxyRunState.RUNNING &&
+                    ProxyOverrideController.isLocked()
+            },
             onEnterFullscreen = { view, cb -> enterVideoFullscreen(view, cb) },
             onExitFullscreen = { exitVideoFullscreen() },
             onFileChooserRequest = { callback, params ->
@@ -165,6 +171,24 @@ class MainActivity : ComponentActivity() {
             },
             onLog = { lvl, msg -> appendUiLog(lvl, msg) }
         )
+
+        // CRITICAL: Apply strict WebView ProxyOverride BEFORE instantiating/loading any WebView tab
+        lifecycleScope.launch {
+            val port = configState.value.listenPort
+            when (val status = ProxyOverrideController.applyLocalProxy("127.0.0.1", port)) {
+                is ProxyOverrideStatus.Applied -> {
+                    appendUiLog("INFO", "WebView strictly locked to ${status.proxyUrl} (zero direct fallback)")
+                }
+                is ProxyOverrideStatus.Unsupported -> {
+                    appendUiLog("ERROR", status.message)
+                }
+                is ProxyOverrideStatus.Failed -> {
+                    appendUiLog("ERROR", status.message)
+                }
+                is ProxyOverrideStatus.Uninitialized -> Unit
+            }
+            tabManager.ensureInitialTabReady()
+        }
 
         lifecycleScope.launch(Dispatchers.IO) {
             while (true) {
@@ -290,8 +314,14 @@ class MainActivity : ComponentActivity() {
                         2 -> ConfigScreen(
                             config = config,
                             onConfigUpdated = { updated ->
+                                val portChanged = updated.listenPort != configState.value.listenPort
                                 configState.value = updated
                                 saveConfigToDisk(updated)
+                                if (portChanged) {
+                                    lifecycleScope.launch {
+                                        ProxyOverrideController.applyLocalProxy("127.0.0.1", updated.listenPort)
+                                    }
+                                }
                             },
                             onImportToml = {
                                 importTomlLauncher.launch(arrayOf("text/plain", "application/toml", "*/*"))

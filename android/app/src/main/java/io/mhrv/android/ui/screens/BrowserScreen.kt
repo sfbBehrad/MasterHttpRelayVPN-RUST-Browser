@@ -99,8 +99,8 @@ fun BrowserScreen(
     }
 
     LaunchedEffect(proxyState) {
-        if (proxyState == ProxyRunState.STOPPED) {
-            onEnsureProxyStarted()
+        if (proxyState == ProxyRunState.RUNNING) {
+            tabManager.loadActiveTabIfReady()
         }
     }
 
@@ -373,7 +373,7 @@ fun BrowserScreen(
                 }
             }
 
-            // Native SwipeRefreshLayout wrapping retained live WebView (Pull-to-Refresh)
+            // Native SwipeRefreshLayout wrapping retained live WebView (strictly top-only Pull-to-Refresh)
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
@@ -381,6 +381,7 @@ fun BrowserScreen(
                         SwipeRefreshLayout(ctx).apply {
                             setColorSchemeColors(0xFF10B981.toInt(), 0xFF06B6D4.toInt())
                             setProgressBackgroundColorSchemeColor(0xFF141923.toInt())
+                            setDistanceToTriggerSync(280)
                             val host = FrameLayout(ctx)
                             addView(
                                 host,
@@ -389,14 +390,29 @@ fun BrowserScreen(
                                     ViewGroup.LayoutParams.MATCH_PARENT
                                 )
                             )
+                            // CRITICAL: SwipeRefreshLayout's direct child is a FrameLayout, NOT the WebView.
+                            // Strictly block pull-to-refresh whenever the WebView is not at scrollY == 0.
+                            setOnChildScrollUpCallback { _, _ ->
+                                val wv = tabManager.getActiveWebView()
+                                wv == null || wv.scrollY > 0 || wv.canScrollVertically(-1)
+                            }
                             setOnRefreshListener {
-                                tabManager.reloadActive()
-                                isRefreshing = false
+                                val wv = tabManager.getActiveWebView()
+                                if (wv == null || wv.scrollY > 0 || wv.canScrollVertically(-1)) {
+                                    isRefreshing = false
+                                } else {
+                                    tabManager.reloadActive()
+                                    isRefreshing = false
+                                }
                             }
                         }
                     },
                     update = { swipeLayout ->
-                        swipeLayout.isRefreshing = activeTab?.isLoading == true && (activeTab.progress < 25)
+                        swipeLayout.isEnabled = !anyFullscreen && proxyState == ProxyRunState.RUNNING
+                        swipeLayout.isRefreshing =
+                            proxyState == ProxyRunState.RUNNING &&
+                            activeTab?.isLoading == true &&
+                            (activeTab.progress < 25)
                         val host = swipeLayout.getChildAt(0) as? FrameLayout ?: return@AndroidView
                         val currentWv = tabManager.getActiveWebView() ?: return@AndroidView
                         if (host.childCount != 1 || host.getChildAt(0) !== currentWv) {
@@ -412,6 +428,63 @@ fun BrowserScreen(
                         }
                     }
                 )
+
+                // Zero-Direct-Fallback Guard: Never allow direct ISP IP leak when local proxy is stopped
+                if (proxyState != ProxyRunState.RUNNING && !showTabSwitcher) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(ObsidianBg.copy(alpha = 0.96f))
+                            .padding(24.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(MhrvCardShape)
+                                .border(1.dp, ObsidianBorder, MhrvCardShape)
+                                .background(ObsidianCard)
+                                .padding(22.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Shield,
+                                contentDescription = null,
+                                tint = if (proxyState == ProxyRunState.STARTING) StatusAmber else StatusCrimson,
+                                modifier = Modifier.size(40.dp)
+                            )
+                            Text(
+                                text = when (proxyState) {
+                                    ProxyRunState.STARTING -> "Starting mhrv-rs Relay Engine..."
+                                    ProxyRunState.DEGRADED -> "Proxy Error — Direct Traffic Blocked"
+                                    else -> "Proxy Not Running"
+                                },
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = TextPrimary
+                            )
+                            Text(
+                                text = "Browser traffic is strictly locked to 127.0.0.1 with zero direct fallback so your real IP can never leak.",
+                                fontSize = 13.sp,
+                                color = TextMuted
+                            )
+                            Button(
+                                onClick = onEnsureProxyStarted,
+                                enabled = proxyState != ProxyRunState.STARTING,
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald)
+                            ) {
+                                Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    if (proxyState == ProxyRunState.STARTING) "Connecting..." else "Start mhrv-rs Engine",
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+                }
 
                 // Multi-Tab Switcher Grid Overlay
                 if (showTabSwitcher) {

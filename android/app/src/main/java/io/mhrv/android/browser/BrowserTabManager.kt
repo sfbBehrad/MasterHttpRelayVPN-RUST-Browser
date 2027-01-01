@@ -59,6 +59,7 @@ class BrowserTabManager(
     private val caVerifier: LocalCaTrustVerifier,
     private val downloadManager: ProxiedDownloadManager,
     private val getProxyPort: () -> Int,
+    private val isProxyReady: () -> Boolean,
     private val onEnterFullscreen: (View, WebChromeClient.CustomViewCallback) -> Unit,
     private val onExitFullscreen: () -> Unit,
     private val onFileChooserRequest: (ValueCallback<Array<Uri>>, WebChromeClient.FileChooserParams) -> Boolean,
@@ -88,10 +89,32 @@ class BrowserTabManager(
     val findState: StateFlow<FindInPageState> = _findState
 
     init {
+        loadPersistedBrowserState()
+    }
+
+    /**
+     * Must be invoked ONLY AFTER ProxyOverrideController.applyLocalProxy() succeeds
+     * so the very first WebView instance inherits the strict 127.0.0.1 proxy rule.
+     */
+    fun ensureInitialTabReady() {
         runOnMain {
             runCatching { CookieManager.getInstance().setAcceptCookie(true) }
-            loadPersistedBrowserState()
-            createTab(DEFAULT_HOME_URL)
+            if (_tabs.value.isEmpty()) {
+                createTab(DEFAULT_HOME_URL)
+            }
+        }
+    }
+
+    fun loadActiveTabIfReady() {
+        if (!isProxyReady()) return
+        runOnMain {
+            val id = _activeTabId.value ?: return@runOnMain
+            val tab = _tabs.value.firstOrNull { it.id == id } ?: return@runOnMain
+            val wv = webViews[id] ?: return@runOnMain
+            val currentLoaded = wv.url
+            if (currentLoaded.isNullOrBlank() || currentLoaded == "about:blank") {
+                wv.loadUrl(tab.url)
+            }
         }
     }
 
@@ -162,6 +185,7 @@ class BrowserTabManager(
                 webViewClient = MhrvWebViewClient(
                     tabId = tabId,
                     caVerifier = caVerifier,
+                    isProxyReady = isProxyReady,
                     onPageMetaUpdated = { id, url, title, loading ->
                         updateTab(id) { tab ->
                             tab.copy(
@@ -209,7 +233,11 @@ class BrowserTabManager(
                     onLog("INFO", "Queued proxied download via 127.0.0.1:${getProxyPort()} -> $url")
                 }
 
-                loadUrl(initialUrl)
+                if (isProxyReady()) {
+                    loadUrl(initialUrl)
+                } else {
+                    onLog("WARN", "Deferred loading $initialUrl until mhrv-rs proxy is running")
+                }
             }
 
             webViews[tabId] = webView
@@ -226,6 +254,7 @@ class BrowserTabManager(
             closeFindInPage()
             _activeTabId.value = tabId
             onScrollChromeHidden(false)
+            loadActiveTabIfReady()
         }
     }
 
@@ -255,11 +284,31 @@ class BrowserTabManager(
             trimmed.contains(".") && !trimmed.contains(" ") -> "https://$trimmed"
             else -> "https://www.google.com/search?q=${Uri.encode(trimmed)}"
         }
+        val id = _activeTabId.value
+        if (id != null) {
+            updateTab(id) { it.copy(url = resolved) }
+        }
+        if (!isProxyReady()) {
+            onLog("WARN", "Blocked direct load of $resolved — start mhrv-rs proxy first")
+            return
+        }
         runOnMain { getActiveWebView()?.loadUrl(resolved) }
     }
 
     fun reloadActive() {
-        runOnMain { getActiveWebView()?.reload() }
+        if (!isProxyReady()) {
+            onLog("WARN", "Reload blocked — mhrv-rs proxy is stopped")
+            return
+        }
+        runOnMain {
+            val wv = getActiveWebView() ?: return@runOnMain
+            val activeUrl = _tabs.value.firstOrNull { it.id == _activeTabId.value }?.url
+            if (wv.url.isNullOrBlank() || wv.url == "about:blank") {
+                activeUrl?.let { wv.loadUrl(it) }
+            } else {
+                wv.reload()
+            }
+        }
     }
 
     fun goBackActive() {

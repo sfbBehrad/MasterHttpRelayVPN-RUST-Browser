@@ -5,10 +5,12 @@ import android.net.http.SslError
 import android.webkit.CookieManager
 import android.webkit.SslErrorHandler
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import io.mhrv.android.security.CaVerificationResult
 import io.mhrv.android.security.LocalCaTrustVerifier
+import java.io.ByteArrayInputStream
 
 data class SslSecurityWarning(
     val url: String,
@@ -20,6 +22,7 @@ data class SslSecurityWarning(
 class MhrvWebViewClient(
     private val tabId: String,
     private val caVerifier: LocalCaTrustVerifier,
+    private val isProxyReady: () -> Boolean,
     private val onPageMetaUpdated: (tabId: String, url: String, title: String?, isLoading: Boolean) -> Unit,
     private val onTlsVerified: (tabId: String, subjectDn: String, sha256: String) -> Unit,
     private val onUntrustedSslBlocked: (SslSecurityWarning) -> Unit,
@@ -28,7 +31,30 @@ class MhrvWebViewClient(
 
     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
         val scheme = request.url?.scheme?.lowercase() ?: return false
-        return scheme != "http" && scheme != "https"
+        if (scheme != "http" && scheme != "https") return true
+        if (!isProxyReady()) {
+            onLog("WARN", "Blocked direct navigation to ${request.url} (mhrv-rs proxy is stopped)")
+            return true
+        }
+        return false
+    }
+
+    override fun shouldInterceptRequest(
+        view: WebView,
+        request: WebResourceRequest
+    ): WebResourceResponse? {
+        val scheme = request.url?.scheme?.lowercase()
+        if ((scheme == "http" || scheme == "https") && !isProxyReady()) {
+            return WebResourceResponse(
+                "text/plain",
+                "utf-8",
+                503,
+                "Proxy Not Running",
+                emptyMap(),
+                ByteArrayInputStream(ByteArray(0))
+            )
+        }
+        return super.shouldInterceptRequest(view, request)
     }
 
     override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
