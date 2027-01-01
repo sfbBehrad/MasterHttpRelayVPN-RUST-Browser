@@ -1,0 +1,49 @@
+# MasterHttpRelayVPN-RUST (mhrv-rs) Canonical Configuration
+
+[relay]
+mode = "apps_script"
+deployment_ids = ["AKfycbx9QmT8vR4kL2nP7wZ1jH6dF3sA0cE5bU9yI4oW8", "AKfycbw3KpN7zX2mV9qR5tB1hG8fD4jS6nC0aY2eM7uL1"]
+rotation_policy = "round_robin"
+auth_key = "mhrv-9f4e2a8c7b1d6034"
+
+[network]
+listen_host = "127.0.0.1"
+listen_port = 8085
+socks5_port = 8086
+expose_external_proxy = false
+
+[exit_node]
+url = "https://mhrv-exit.deno.dev/relay"
+auth_token = "exit-token-84a2c91f"
+
+[full_tunnel]
+endpoint = "wss://vps-edge.example.net:443/mhrv"
+pre_shared_key = "psk-77c1e90b3a4f28d5"
+
+[routing]
+passthrough_hosts = [".googlevideo.com", "redirector.googlevideo.com"]
+
+[hosts]
+"google.com" = "www.google.com"
+"youtube.com" = "www.youtube.com"
+"fonts.googleapis.com" = "fonts.googleapis.com"
+
+[[fronting_groups]]
+name = "google_edge_primary"
+sni = "www.google.com"
+front_domain = "script.google.com"
+edge_ips = ["216.239.38.120", "142.250.185.14"]
+priority = 1
+
+[[fronting_groups]]
+name = "google_edge_fallback"
+sni = "accounts.google.com"
+front_domain = "script.googleusercontent.com"
+edge_ips = ["172.217.16.206"]
+priority = 2
+
+[dns]
+doh_enabled = true
+doh_url = "https://dns.google/dns-query"
+cache_max_entries = 2048
+cache_ttl_secs = 300
